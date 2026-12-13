@@ -1,0 +1,13 @@
+# Сборка и временные файлы
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userprefs
+*.cache
+
+# Артефакты Arduino
+*.hex
+*.elf
+build/
