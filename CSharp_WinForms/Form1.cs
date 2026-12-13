@@ -14,11 +14,18 @@ namespace SensorMonitor2
     {
         private const int MaxPoints = 50;       // 50 точек × 2 с ≈ 100 с наблюдения
 
+        // геометрия области графика (пиксели)
+        private const int PlotLeft = 48;
+        private const int PlotRight = 54;
+        private const int PlotTop = 34;
+        private const int PlotBottom = 34;
+
         private SerialPort port;
         private readonly List<double> tempValues = new List<double>();
         private readonly List<double> humValues = new List<double>();
         private readonly List<DateTime> timeValues = new List<DateTime>();
         private bool closing;
+        private int hoverIndex = -1;            // точка под курсором, -1 — курсора нет
 
         public Form1()
         {
@@ -41,6 +48,8 @@ namespace SensorMonitor2
             lblLast.Text = "Последний пакет: --";
 
             picGraph.Resize += (s, e) => DrawGraph();
+            picGraph.MouseMove += PicGraph_MouseMove;
+            picGraph.MouseLeave += (s, e) => SetHover(-1);
         }
 
         // ---------------------------------------------------------------- связь
@@ -234,6 +243,7 @@ namespace SensorMonitor2
             tempValues.Clear();
             humValues.Clear();
             timeValues.Clear();
+            hoverIndex = -1;
 
             lblTemp.Text = "T = -- °C";
             lblHum.Text = "H = -- %";
@@ -280,19 +290,21 @@ namespace SensorMonitor2
         }
 
         /// <summary>
-        /// Записывает накопленные точки в CSV. Разделитель «;» — для корректного
-        /// открытия в Excel с русской локалью, числа — в инвариантной культуре.
+        /// Записывает накопленные точки в CSV. Дата и время разнесены по двум
+        /// колонкам, чтобы Excel показывал их целиком, а не «########»;
+        /// разделитель «;» — для русской локали, числа — в инвариантной культуре.
         /// </summary>
         private int WriteCsv(string path)
         {
             using (var writer = new StreamWriter(path, false, new UTF8Encoding(true)))
             {
-                writer.WriteLine("Time;Temperature_C;Humidity_%");
+                writer.WriteLine("Date;Time;Temperature_C;Humidity_%");
 
                 for (int i = 0; i < timeValues.Count; i++)
                 {
                     writer.WriteLine(
-                        timeValues[i].ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + ";" +
+                        timeValues[i].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ";" +
+                        timeValues[i].ToString("HH:mm:ss", CultureInfo.InvariantCulture) + ";" +
                         tempValues[i].ToString("F2", CultureInfo.InvariantCulture) + ";" +
                         humValues[i].ToString("F2", CultureInfo.InvariantCulture));
                 }
@@ -315,7 +327,7 @@ namespace SensorMonitor2
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.White);
 
-                const int left = 48, right = 54, top = 34, bottom = 34;
+                const int left = PlotLeft, right = PlotRight, top = PlotTop, bottom = PlotBottom;
                 int w = bmp.Width - left - right;
                 int h = bmp.Height - top - bottom;
 
@@ -398,11 +410,99 @@ namespace SensorMonitor2
                             tempValues[tempValues.Count - 1].ToString("F1") + " °C", bmp.Width, true);
                         DrawPointLabel(g, bold, blueBrush, humPts[humPts.Length - 1],
                             humValues[humValues.Count - 1].ToString("F1") + " %", bmp.Width, false);
+
+                        DrawHover(g, bold, tempPts, humPts, bmp.Width, bmp.Height, left, top, w, h);
                     }
                 }
             }
 
             SwapImage(bmp);
+        }
+
+        // ------------------------------------------------------------ кроссхэйр
+
+        private void PicGraph_MouseMove(object sender, MouseEventArgs e)
+        {
+            int index = -1;
+
+            if (timeValues.Count >= 2)
+            {
+                int w = picGraph.Width - PlotLeft - PlotRight;
+                if (w > 0 && e.X >= PlotLeft && e.X <= PlotLeft + w)
+                {
+                    double step = (double)w / (timeValues.Count - 1);
+                    index = (int)Math.Round((e.X - PlotLeft) / step);
+
+                    if (index < 0)
+                        index = 0;
+                    if (index >= timeValues.Count)
+                        index = timeValues.Count - 1;
+                }
+            }
+
+            SetHover(index);
+        }
+
+        private void SetHover(int index)
+        {
+            if (hoverIndex == index)
+                return;
+
+            hoverIndex = index;
+            DrawGraph();
+        }
+
+        private void DrawHover(Graphics g, Font font, PointF[] tempPts, PointF[] humPts,
+                               int width, int height, int left, int top, int w, int h)
+        {
+            if (hoverIndex < 0 || hoverIndex >= tempPts.Length || hoverIndex >= humPts.Length)
+                return;
+
+            PointF tp = tempPts[hoverIndex];
+            PointF hp = humPts[hoverIndex];
+
+            // вертикаль через выбранную точку
+            using (var cross = new Pen(Color.DimGray, 1) { DashStyle = DashStyle.Dash })
+                g.DrawLine(cross, tp.X, top, tp.X, top + h);
+
+            // маркеры обеих величин
+            using (var redMark = new SolidBrush(Color.Firebrick))
+            using (var blueMark = new SolidBrush(Color.SteelBlue))
+            {
+                g.FillEllipse(Brushes.White, tp.X - 4, tp.Y - 4, 8, 8);
+                g.FillEllipse(redMark, tp.X - 3, tp.Y - 3, 6, 6);
+                g.FillEllipse(Brushes.White, hp.X - 4, hp.Y - 4, 8, 8);
+                g.FillEllipse(blueMark, hp.X - 3, hp.Y - 3, 6, 6);
+            }
+
+            string text = timeValues[hoverIndex].ToString("HH:mm:ss") + "  T=" +
+                          tempValues[hoverIndex].ToString("F1") + "  H=" +
+                          humValues[hoverIndex].ToString("F1");
+
+            SizeF size = g.MeasureString(text, font);
+            float bw = size.Width + 12;
+            float bh = size.Height + 8;
+
+            float bx = tp.X + 10;
+            if (bx + bw > width - 2)
+                bx = tp.X - 10 - bw;
+            if (bx < 2)
+                bx = 2;
+
+            float by = tp.Y - bh - 8;
+            if (by < top)
+                by = hp.Y + 8;
+            if (by + bh > height - 2)
+                by = height - 2 - bh;
+
+            using (var fill = new SolidBrush(Color.FromArgb(245, 255, 255, 230)))
+            using (var border = new Pen(Color.Gray, 1))
+            {
+                g.FillRectangle(fill, bx, by, bw, bh);
+                g.DrawRectangle(border, bx, by, bw, bh);
+            }
+
+            g.DrawString(text, font, Brushes.Black, bx + 6, by + 4);
         }
 
         private string TimeLabel(int index, int divisions)
